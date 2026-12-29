@@ -117,12 +117,12 @@ def long_tables(runs):
 
 # --- The success criterion ----------------------------------------------------------------------
 # StringArg against the ordinary ways of writing the parameter, in every case:
-#   not worse than the best of them:   at most max(5%, 0.5 ns) slower, and no more allocations;
-#   much better than the worst of them: fewer allocations, or at least 25% faster.
-# The thresholds are proposed, not settled: see README.md, section 4.
-NOT_WORSE_PCT = 0.05
-NOT_WORSE_NS = 0.5
-MUCH_BETTER_PCT = 0.25
+#   not worse than the best of them: not slower, and no more allocations;
+#   better than the worst of them:   fewer allocations, or faster.
+# No tolerance: a case 0.1% slower is worse. The medians over processes are what is compared.
+NOT_WORSE_PCT = 0.0
+NOT_WORSE_NS = 0.0
+MUCH_BETTER_PCT = 0.0
 
 ORDINARY = {
     "keep": ["by_value", "by_view", "overloads", "forward"],
@@ -164,7 +164,7 @@ def percent(a, b):
 def criterion_cell(result):
     (t, allocs), best, (bt, ballocs), worst, (wt, wallocs) = result
     not_worse = allocs <= ballocs and t - bt <= max(NOT_WORSE_PCT * bt, NOT_WORSE_NS)
-    much_better = allocs < wallocs or t <= (1 - MUCH_BETTER_PCT) * wt
+    much_better = allocs < wallocs or t < (1 - MUCH_BETTER_PCT) * wt
     vs_best = f"{t:.1f} / {bt:.1f} {best} {percent(t, bt)}"
     if allocs != ballocs:
         vs_best += f" ({allocs:.3g} / {ballocs:.3g} malloc)"
@@ -201,8 +201,8 @@ def criterion_tables(compilers):
 
 # --- Against the replaced signature ------------------------------------------------------------
 # For each case and each signature that existing code has, StringArg in its place:
-#   better:     fewer allocations, or at least 25% faster;
-#   ok:         at most max(5%, 0.5 ns) slower, and no more allocations;
+#   better:     fewer allocations, or faster;
+#   ok:         exactly as fast, and no more allocations;
 #   WORSE:      anything else.
 # A std::string by value is replaced by the body that takes every argument first (arg_take):
 # it keeps the by-value behaviour when an argument refers to a field (StringArgAliasingTest),
@@ -248,7 +248,7 @@ SPLIT_BY_SCENARIO = {"multi", "maybe", "maybe_fresh", "list_any/read", "list_any
 def replace_mark(new, old):
     (t, allocs), (ot, oallocs) = new, old
     pct = percent(t, ot)
-    if allocs < oallocs or (allocs == oallocs and t <= (1 - MUCH_BETTER_PCT) * ot):
+    if allocs < oallocs or (allocs == oallocs and t < (1 - MUCH_BETTER_PCT) * ot):
         mark = "better"
     elif allocs <= oallocs and t - ot <= max(NOT_WORSE_PCT * ot, NOT_WORSE_NS):
         mark = "ok"

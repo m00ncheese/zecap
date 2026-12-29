@@ -65,6 +65,20 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Debug"
             }
+        },
+        {
+            "name": "clang-libcxx-release",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release"
+            }
+        },
+        {
+            "name": "clang-libcxx-asan",
+            "inherits": "base",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug"
+            }
         }
     ],
     "buildPresets": [
@@ -99,6 +113,14 @@
         {
             "name": "clang-tsan",
             "configurePreset": "clang-tsan"
+        },
+        {
+            "name": "clang-libcxx-release",
+            "configurePreset": "clang-libcxx-release"
+        },
+        {
+            "name": "clang-libcxx-asan",
+            "configurePreset": "clang-libcxx-asan"
         }
     ]
 }

@@ -6,7 +6,7 @@ function print_help {
     echo "Usage: $0 [OPTIONS]"
     echo "Options:"
     echo "  -t, --type TYPE      Build type: release, debug, asan, tsan (Default: release)"
-    echo "  -c, --compiler NAME  Compiler: gcc, clang (Default: gcc)"
+    echo "  -c, --compiler NAME  Compiler: gcc, clang, clang-libcxx (Default: gcc)"
     echo "  --no-tests           Compile code but skip running the test suite"
     echo "  -h, --help           Print this help message"
 }

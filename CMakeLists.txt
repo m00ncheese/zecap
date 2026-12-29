@@ -129,6 +129,8 @@ if(ZECAP_BUILD_TESTS)
         benchmarks/bench_maybe.cpp
         benchmarks/list_erasure_sinks.cpp
         benchmarks/bench_list_any.cpp
+        benchmarks/field_read_sinks.cpp
+        benchmarks/bench_field_read.cpp
     )
 
     if(ZECAP_BENCHMARK_SOURCES)

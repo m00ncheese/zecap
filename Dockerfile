@@ -21,6 +21,8 @@ RUN apt-get update && apt-get install -y \
     g++-${GCC_VERSION} \
     clang-${CLANG_VERSION} \
     libclang-rt-${CLANG_VERSION}-dev \
+    libc++-${CLANG_VERSION}-dev \
+    libc++abi-${CLANG_VERSION}-dev \
     lld-${CLANG_VERSION} \
     ninja-build \
     python3 \

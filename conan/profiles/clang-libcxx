@@ -1,0 +1,19 @@
+# Clang with LLVM's libc++ instead of libstdc++: checks that the results do not depend on the
+# standard library (libc++ keeps up to 22 characters inside std::string, libstdc++ 15).
+# Clang version: keep in sync with CLANG_VERSION in the Dockerfile.
+[settings]
+arch=x86_64
+build_type=Release
+compiler=clang
+compiler.cppstd=gnu20
+compiler.libcxx=libc++
+compiler.version=21
+os=Linux
+
+[conf]
+tools.cmake.cmaketoolchain:user_presets=False
+tools.cmake.cmaketoolchain:generator=Ninja
+tools.build:compiler_executables={"c": "clang-21", "cpp": "clang++-21"}
+# libc++ linked statically: the host that runs the benchmarks has no libc++.so.
+tools.build:exelinkflags=["-fuse-ld=lld", "-static-libstdc++"]
+tools.build:sharedlinkflags=["-fuse-ld=lld"]
