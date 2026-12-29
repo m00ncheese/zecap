@@ -11,7 +11,7 @@ clearly better where they copy unnecessarily.
 
 The results in brief. A prototype of such a type (`zecap::StringArg`) was implemented and measured.
 Where ordinary signatures copy, it wins, but in the most common cases it is slower: up to 39% when
-keeping a string, up to 75% when reading it. Its advantage is not speed. For a single string, choosing the right standard type works better than a new
+keeping a string, up to 75% when reading it. Its advantage is not speed but one signature that does not have to change when the function starts keeping the string. For a single string, choosing the right standard type works better than a new
 type; the rules for that choice are one of the project's results (section 7). For **lists** of strings
 the problem is more significant: ordinary signatures are several times slower. A standard solution
 already exists for it as well: `std::ranges::any_view` from P3411R7 [[30]](#ref-30), voted
@@ -81,6 +81,13 @@ keeping a string it used to only read, the right signature changes, and the chan
 caller. So in practice owning types are chosen as a precaution: when an interface is designed, object
 lifetimes are not yet known, and `std::string` everywhere seems safer. Hence the widespread `const std::string&` and `const std::vector<std::string>&`.
 
+This is not only about a contract changing over time. When a function starts owning a string, that
+usually changes the design too, and the signature is the least of it. More important are the cases
+where reading or keeping is decided at run time, by the data: a cache keeps only a miss, a setter skips
+a value equal to the current one. And a layer in the middle just passes the string on, without knowing
+what will be done with it further down. For such functions no signature is right for every call, and
+no change of contract fixes that.
+
 For a **list of strings** the same problem costs considerably more. A function
 `void set_tags(const std::vector<std::string>& tags)` called as `set_tags({"red", "green", ...})`
 builds the vector and every string in it on every call: for 8 strings that is 63-243 ns and up to 17
@@ -145,7 +152,9 @@ itself without `malloc`; long strings are most often error messages, a cold path
 an array and a braced list, but cannot keep anything. `std::span` from a braced list (P2447 [[27]](#ref-27)) was
 accepted for C++26, and in March 2026 LEWG voted to remove it again (P4144 [[28]](#ref-28)): the new constructor
 silently changes the meaning of existing code. OpenTelemetry passes key-value pairs through a callback
-(`KeyValueIterable` [[29]](#ref-29)), and P3411 [[30]](#ref-30) proposes `std::ranges::any_view` for any range.
+(`KeyValueIterable` [[29]](#ref-29)), and P3411 [[30]](#ref-30) proposes `std::ranges::any_view` for any range. C++23 already has one
+non-template signature for a list: `std::generator<std::string_view>` [[35]](#ref-35). But it takes a
+coroutine, not a container: the caller has to write one, and every call allocates its frame.
 
 **What is changing in the standard.** There are two reasons why a parameter is written as
 `const std::string&` rather than `std::string_view` even when the function only reads the string. The
@@ -153,7 +162,11 @@ first is that the function passes the string on to a C API that needs `c_str()`,
 null, and `string_view` does not guarantee one. P3655 [[33]](#ref-33) removes it: `std::cstring_view`, a
 view guaranteed to end in a null, aimed at C++29. The second is concatenation: before C++26, `str + sv`
 did not compile, and the view had to be turned into a `std::string` first. P2591 [[34]](#ref-34) added
-that `operator+` in C++26. This matters for the conclusion: the fewer reasons there are to hold on to
+that `operator+` in C++26. Two more C++26 changes remove copies where the string is kept: P2363
+[[36]](#ref-36) allows `map.try_emplace(sv, ...)` and `map[sv]` on a `std::map` with `std::less<>`, so a
+`std::string` is built only if the key is not there yet, and P2495 [[37]](#ref-37) allows
+`std::istringstream` from a `string_view`. libstdc++ from GCC 15.2 has neither (checked with
+`-std=c++26`). This matters for the conclusion: the fewer reasons there are to hold on to
 `const std::string&`, the better standard types solve the problem, and the fewer arguments remain for a
 custom one.
 
@@ -267,8 +280,8 @@ ASLR most processes gave that same time, and some were steadily slower: by 7-39%
 The largest effect was with Clang when keeping a long temporary string: 34.5 ns in an ordinary process
 and up to 47.9 ns in a slow one. The counters of store-forwarding stalls and branch mispredictions did
 not grow in the slow processes, so the exact cause was not established. The effect itself is known: the
-dependence of the time on the memory layout is described by Mytkowicz et al. [[35]](#ref-35), and the
-Stabilizer tool [[36]](#ref-36) changes the layout while a program runs so that such measurements can
+dependence of the time on the memory layout is described by Mytkowicz et al. [[38]](#ref-38), and the
+Stabilizer tool [[39]](#ref-39) changes the layout while a program runs so that such measurements can
 be averaged.
 
 The second cause is one-off outliers. In the full run, in 0.6-1.4% of the cells the worst process was
@@ -319,7 +332,7 @@ remains is the price of the approach, not a bug: a type that learns the kind at 
 overhead where an ordinary signature knows it in advance.
 
 **Short strings have almost no bad cases.** libstdc++'s `std::string` keeps a string of up to 15
-characters inside itself, without `malloc`, so copying it costs a few nanoseconds. `StringArg` has
+characters (libc++: up to 22) inside itself, without `malloc`, so copying it costs a few nanoseconds. `StringArg` has
 almost no opportunity to win here, but it can lose. This matters, because real programs probably have
 many short strings: identifiers, codes, keys, field names.
 
@@ -329,9 +342,35 @@ comparisons. Clang does not do this, and LTO gives it nothing. PGO hurts both: t
 with every kind, there is no frequent kind, and optimizing for "the frequent" path slows the others. This measurement was made on an earlier
 version of the library and was not repeated after the latest fixes.
 
+**In cold code the loss is larger.** All the measurements above are hot: the function is called millions
+of times in a row, its code and data are in the cache, the branch predictor is trained. A rarely called
+function in a large program has none of that. The cold mode of the benchmarks (`ZECAP_BENCH_COLD=l1` or
+`l2`) runs unrelated code and data before every call. In `l1` mode about 50 KB of code and 64 KB of data
+evict L1 and the branch tables; in `l2` mode about 400 KB of code and 1 MB of data evict L2 as well.
+The conclusion does not change, it gets stronger. On `l2` a literal is kept 38-96% faster than through
+`string_view`, while keeping a `std::string` is up to 82% slower with GCC and up to 46% with Clang. By the
+median, against the best ordinary way, `StringArg` is 9-70% slower when reading and 14-35% slower when
+keeping. The cold measurement is noisy: the median spread between processes is 3-8% on `l2` and about 9%
+on `l1`, so only large shifts are reliable. An earlier measurement gave the same picture.
+
 **Model B lost.** The reference-counted string was never noticeably faster than the other ways on one
 thread. Even where it was expected to win (a 200-byte string kept in 4 more places), the atomic
 increments and decrements cost more than 4 `malloc`s with copies in model A: 86 ns against 77-79 ns. Its only measured advantage is size, 16 bytes against 40.
+
+**Reading a kept field costs more too.** The measurements above are about getting a string into a field.
+But `zecap::String` checks its kind on every `view()`, and the object is 40 bytes instead of 32
+(benchmark `field/`). A getter in a `.cpp` file that reads the pointer and the size takes 2.0 ns on a
+`std::string` field; on a `zecap::String` holding a literal 2.3 ns with GCC and 2.8 ns with Clang,
+holding an owned string 3.7 ns with GCC and 4.0 ns with Clang. That is up to +100%, or up to 2 ns on
+every read. A loop over 1024 fields with short strings is 50-85% slower with `zecap::String`: 1.6 us
+against 0.9-1.0 us. With long strings there is almost no difference: the time goes into reading the
+strings themselves from separate blocks of memory. The worst case is GCC with fields that mix literals
+and owned strings at random: the branch on the kind is not predicted, and the loop takes 5.5 us, 3-6
+times as much. Clang does without the branch here (1.6-1.8 us). So the field type has its own price,
+paid on every read, not once on the write. But that is the price against libstdc++, where
+`std::string` always holds a ready pointer to its text. In libc++ `std::string` itself checks
+whether the string is short or long, and there the getter costs the same with both types (2.5 ns),
+and the loop over fields is even faster with `zecap::String`: 1.1-2.5 us against 2.8-3.2 us.
 
 **Where `StringArg` is useful.** In the "reads always, keeps sometimes" case (a cache, an
 "if changed" setter) the worst case of `StringArg` is milder than that of any ordinary signature:
@@ -347,8 +386,9 @@ no call slower" is not met.
 
 **Against ordinary signatures.** Here the results differ. In the bad cases `StringListArg`
 is 53-92% faster and saves 1 to 17 `malloc`s per call: 8 literals that `const std::vector<std::string>&`
-reads in 63-243 ns, the prototype reads in 16.5-19.6 ns. In the good cases, on 128 elements "no worse"
-holds in 11 of 12 cases on each compiler. On 8 elements it does not: the cost of the call itself shows
+reads in 63-243 ns, the prototype reads in 16.5-19.6 ns. In the good cases, on 128 elements the prototype
+is no slower than the best ordinary way in 4 of 12 cases on each compiler. In the others it loses 0-4%,
+except two keep cases: +10% with GCC and +11% with Clang. On 8 elements the gap is larger: the cost of the call itself shows
 (3.0-5.8 ns against 1.1-3.8 for a template), and braced literals read 50-65% slower than through a
 template, because each element checks its own kind. So for lists the gap with ordinary signatures is
 several-fold, and a single parameter type is needed more here than for one string.
@@ -404,7 +444,7 @@ loads, and the CPU cannot forward data from such stores to such loads, so it wai
 cache. The `ld_blocks.store_forward` counter shows two such stalls per element for `any_view` by value
 and none for the control, with both compilers. Nothing in the P3411
 interface requires this. A fix inside the iterator, checked locally, removes the stalls: about 4 ns per
-element instead of 13-16. So about 80% of the gap to a template came from the implementation, and the
+element instead of 12.5-16. So about 80% of the gap to a template came from the implementation, and the
 cost of type erasure itself is about 2.5 ns per element. The P3411 authors measure `any_view` as a
 function parameter against `const std::vector<std::string>&` themselves (section 7.13.4 of the paper
 [[30]](#ref-30)): 4-7 times slower per element in their setup.
@@ -464,7 +504,7 @@ twice as slow (57 ns and 2 `malloc`s against 28 ns and one). If it is known in a
 keeps the string almost always, by value is better.
 
 **The string must be passed on to an API that needs `std::string` or `c_str()`:** `const std::string&`,
-but only at that boundary. When `std::cstring_view` (P3655 [[33]](#ref-33)) arrives, this case goes away too.
+but only at that boundary. When `std::cstring_view` (P3655 [[33]](#ref-33)) arrives, the `c_str()` case goes away; where an API needs an actual `std::string`, the reference stays.
 
 **Four overloads** are optimal, but rarely worth four functions per parameter. When keeping into a new
 object, the by-value rule trails them by 0-11% for long strings and by more for short ones (see above),
@@ -478,7 +518,8 @@ To keep: `std::vector<std::string>` by value and `std::move`. `const std::vector
 read-only parameter is the worst choice if callers pass literals or views: a vector is built on every
 call, up to 17 `malloc`s. If one non-template signature for any range is needed, that is
 `std::ranges::any_view` from C++29; while its implementations charge a lot per element by value, measure
-it for hot code.
+it for hot code. In C++23 `std::generator<std::string_view>` gives such a signature, but the caller has to
+write a coroutine rather than pass a container, so it fits only if the list is built on the fly anyway.
 
 Summary:
 
@@ -492,7 +533,7 @@ Summary:
 | passes on to an API that needs `c_str()` | `const std::string&`, only at that boundary |
 | reads a list | `std::span<const std::string_view>` or a template |
 | keeps a list | `std::vector<std::string>` by value + `std::move` |
-| takes any list through one signature | `std::ranges::any_view` (C++29) |
+| takes any list through one signature | `std::ranges::any_view` (C++29); if the list is built on the fly, `std::generator` (C++23) |
 
 **Moving existing code to `string_view`: bottom up.** The rules above say what a parameter should be.
 In existing code, where every parameter is `const std::string&`, there is also the question of order:
@@ -502,7 +543,7 @@ The reason is that the conversions between the two types are not symmetric. A `s
 a `string_view` implicitly and for free. The other way is explicit: the `std::string` constructor from
 `string_view` is declared `explicit`, so that a copy with a `malloc` is visible in the code. So where a
 view reaches a place that expects a `std::string`, the code does not compile until the copy is written
-out. The places below were checked with GCC 15.2 and Clang 21.1.8 with libstdc++; `sv` is a parameter
+out. The places below were checked with GCC 15.2 and Clang 21.1.8 with libstdc++ (the last two rows only with GCC 15.2); `sv` is a parameter
 of type `std::string_view`:
 
 | code | C++20 | C++26 |
@@ -514,6 +555,8 @@ of type `std::string_view`:
 | `User{.name = sv}`, where the field `name` is a `std::string` | does not compile | does not compile |
 | `std::stoi(sv)` | does not compile | does not compile |
 | `str + sv` | does not compile | compiles (P2591 [[34]](#ref-34)) |
+| `std::istringstream s(sv)` | does not compile | compiles per the standard (P2495 [[37]](#ref-37)), not yet in libstdc++ 15 |
+| `m.try_emplace(sv, v)`, where `m` is a `std::map<std::string, V, std::less<>>` | does not compile | compiles per the standard (P2363 [[36]](#ref-36)), not yet in libstdc++ 15 |
 
 One more junction is the terminating null. C functions (`fopen`, `getenv`, `strtol`, `printf("%s")`)
 need a copy, `std::string(sv).c_str()`, until `std::cstring_view` arrives (P3655 [[33]](#ref-33)). There
@@ -546,7 +589,7 @@ no `c_str()`; a terminating null is not guaranteed.
 
 The first step lends itself to automation, because "only reads" is a property of the function body that
 a syntax tree analyzer can see. This is how the `stringviewparam` Clang plugin in LibreOffice works
-[[37]](#ref-37). It looks for parameters of LibreOffice string types (`OUString`, `OString`), by value or
+[[40]](#ref-40). It looks for parameters of LibreOffice string types (`OUString`, `OString`), by value or
 by const reference, that the body only reads, and suggests replacing them with `std::u16string_view` or
 `std::string_view`. "Only reads" is defined by a list of allowed uses: conversion to a view, comparison,
 `+`, `[]`, the right-hand side of `+=`, calls of methods that have a view counterpart. Any other use, such
@@ -627,8 +670,8 @@ the conclusion.
 signatures copy, but loses in the common good cases: up to 39% when keeping, up to 75% when reading, and that is a consequence of the approach
 itself, not of an unfinished implementation. And on short strings, which real code probably has many of, it has
 almost nothing to win. The condition "the replacement makes no call slower" is not met. And the standard itself is
-removing both reasons why code today writes `const std::string&` instead of `string_view`: `c_str()` and
-concatenation with a view (section 2). Most of the benefit comes from the rules in section 7, and they
+removing both reasons why code today writes `const std::string&` instead of `string_view`: concatenation
+with a view already in C++26, `c_str()` once `std::cstring_view`, aimed at C++29, is accepted (section 2). Most of the benefit comes from the rules in section 7, and they
 need no library.
 
 **A list of strings: the problem is real, but it should be solved within `any_view`.** Here ordinary
@@ -647,7 +690,19 @@ where and why `any_view` is expensive, and they set the reference (`StringListAr
 compare it against.
 
 Limits of these conclusions: everything was measured on one CPU (Intel Comet Lake), with GCC 15 and
-Clang 21 and libstdc++. MSVC, AppleClang, libc++ and other CPUs were not checked.
+Clang 21, mostly with libstdc++; with libc++ the single-string and list benchmarks were repeated, see below. MSVC, AppleClang and other CPUs were not checked.
+
+With libc++ (Clang 21, build variant `clang-libcxx`) every single-string and list benchmark was
+repeated, in one session with Clang and libstdc++. The conclusions are the same. A literal is kept
+44-79% faster than with the best ordinary signature (50-75% with libstdc++ in the same session). Keeping anything but a
+literal is up to 39% slower (up to 21% with libstdc++ in the same session). Reading a `std::string` is up to 116% slower
+(up to 72% with libstdc++ in the same session). That libc++ keeps up to 22 characters inside the object, not 15, did not
+affect the conclusions: in the benchmarks a short string is 4 characters, a long one 66.
+
+The measurements are single-threaded, on glibc's standard `malloc`, with an almost empty heap. In a
+multithreaded program with a fragmented heap `malloc` usually costs more. That would make saving a
+`malloc` on literals worth more, but would not remove the losses on reading: there no signature calls
+`malloc`. Nothing was measured under allocator pressure (several threads, jemalloc, tcmalloc).
 
 ## 10. Repository, build, benchmarks
 
@@ -661,15 +716,15 @@ Dockerfile, conan/, conanfile.txt, CMakeLists.txt, CMakePresets.json, .github/wo
 
 The library has no dependencies. GoogleTest, Google Benchmark and RapidJSON are used only by tests and
 benchmarks (`-DZECAP_BUILD_TESTS=OFF` turns them off); conan installs them. Beman any_view 1.1.0 is used
-only by the benchmarks; CMake downloads the archive of that commit when it configures the build and
-checks its SHA256. The public headers need only C++20.
+only by the benchmarks; when it configures the build, CMake downloads the archive of its commit `beed5a3`
+and checks the archive's SHA256. The public headers need only C++20.
 
 Everything builds inside the Docker image CI uses (Ubuntu 26.04, GCC 15, Clang 21); the script also runs
 the tests:
 
 ```bash
 ./scripts/build.sh                      # gcc, release
-./scripts/build.sh -c clang -t asan     # compiler: gcc | clang; type: release | debug | asan | tsan
+./scripts/build.sh -c clang -t asan     # compiler: gcc | clang | clang-libcxx; type: release | debug | asan | tsan
 ```
 
 Each combination is built in `build/<compiler>-<type>`.
@@ -678,7 +733,7 @@ The scripts in `scripts/` can be run from any folder:
 
 | script | what it does | when to run it |
 |---|---|---|
-| `build.sh` | builds the Docker image, then, in a one-off container, installs the dependencies with conan, builds and runs the tests; `-c`: gcc or clang, `-t`: release, debug, asan or tsan, `--no-tests`: no tests | for any build and check |
+| `build.sh` | builds the Docker image, then, in a one-off container, installs the dependencies with conan, builds and runs the tests; `-c`: gcc, clang or clang-libcxx, `-t`: release, debug, asan or tsan, `--no-tests`: no tests | for any build and check |
 | `dev.sh` | builds an image with gdb, valgrind and git, starts the container `zecap-dev-container` and opens a shell in it; VS Code can attach to that container | to work on the code inside the container |
 | `inspect_build.sh` | opens a shell in the same image that `build.sh` and CI build in | to find out why a build fails |
 | `prepare.sh` | the common part of the three scripts above: the image, the conan cache, mounting the project folder | not run by itself |
@@ -698,11 +753,14 @@ binary, `build/<compiler>-release/bin/zecap_benchmarks`. The figures in this REA
 sudo scripts/bench_machine.sh on                    # isolated CPU, 2.0 GHz, no turbo; "status" checks
 for c in gcc clang; do
     python3 benchmarks/run_layouts.py build/$c-release/bin/zecap_benchmarks \
-        '^(keep|read|layers|long|multi|maybe|maybe_fresh|list_read|list_keep|list_any)/' \
+        '^(keep|read|layers|long|multi|maybe|maybe_fresh|list_read|list_keep|list_any|field)/' \
         build/bench_results/$c.json --processes 5
 done
 sudo scripts/bench_machine.sh off                   # restore the machine
 ```
+
+The cold-mode figures come from the same loop with the environment variable `ZECAP_BENCH_COLD=l1` or `l2`,
+the libc++ figures with the compiler `clang-libcxx` (`./scripts/build.sh -c clang-libcxx`, then `c` = `clang-libcxx`).
 
 `run_layouts.py` runs every benchmark in 5 separate processes on the isolated CPU, in 5 rounds in
 shuffled order, and writes the median over the processes with the minimum and the maximum. A full run
@@ -788,15 +846,18 @@ The standard:
 
 33. <a id="ref-33"></a>[P3655: std::cstring_view](https://wg21.link/p3655)
 34. <a id="ref-34"></a>[P2591: string and string_view in operator+](https://wg21.link/p2591)
+35. <a id="ref-35"></a>[P2502: std::generator](https://wg21.link/p2502)
+36. <a id="ref-36"></a>[P2363: heterogeneous lookup in try_emplace and operator[]](https://wg21.link/p2363)
+37. <a id="ref-37"></a>[P2495: stringstream and string_view](https://wg21.link/p2495)
 
 Measurement method:
 
-35. <a id="ref-35"></a>[Mytkowicz, Diwan, Hauswirth, Sweeney, ASPLOS 2009: Producing Wrong Data Without Doing Anything Obviously Wrong!](https://doi.org/10.1145/1508244.1508275)
-36. <a id="ref-36"></a>[Stabilizer, Curtsinger and Berger, ASPLOS 2013](https://github.com/ccurtsinger/stabilizer)
+38. <a id="ref-38"></a>[Mytkowicz, Diwan, Hauswirth, Sweeney, ASPLOS 2009: Producing Wrong Data Without Doing Anything Obviously Wrong!](https://doi.org/10.1145/1508244.1508275)
+39. <a id="ref-39"></a>[Stabilizer, Curtsinger and Berger, ASPLOS 2013](https://github.com/ccurtsinger/stabilizer)
 
 Migrating code:
 
-37. <a id="ref-37"></a>[LibreOffice: the stringviewparam Clang plugin](https://github.com/LibreOffice/core/blob/master/compilerplugins/clang/stringviewparam.cxx)
+40. <a id="ref-40"></a>[LibreOffice: the stringviewparam Clang plugin](https://github.com/LibreOffice/core/blob/master/compilerplugins/clang/stringviewparam.cxx)
 
 ## 12. Authorship
 

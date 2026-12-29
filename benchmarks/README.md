@@ -18,6 +18,7 @@ One binary, `build/<compiler>-release/bin/zecap_benchmarks` (Google Benchmark).
 | `maybe/...`, `maybe_fresh/...` | [bench_maybe.cpp](bench_maybe.cpp) | a function that always reads the string and keeps it only sometimes (never, 1 in 10, 1 in 2, always): no ordinary signature fits all of these |
 | `list_read/...`, `list_keep/...` | [bench_lists.cpp](bench_lists.cpp) | a list of 8 strings as a parameter: `StringListArg` against `const vector<string>&`, `span<const string_view>`, `vector<string>` by value, template |
 | `list_any/...` | [bench_list_any.cpp](bench_list_any.cpp) | a list through type erasure: Beman `any_view` 1.1.0, an OpenTelemetry-style callback, `StringListArg`; 8 and 128 elements, to tell the cost per call from the cost per element |
+| `field/...` | [bench_field_read.cpp](bench_field_read.cpp) | reading a string already kept in a field, `std::string` against `zecap::String` (literal, owned, mixed at random): one getter call and a loop over 1024 fields |
 
 A benchmark name ends with the way the parameter is written (the style). Before that it names the
 kind of string the caller has (literal, view, lvalue, rvalue) and its length (short: 4 characters,
@@ -41,7 +42,7 @@ timed by hand. Without the variable everything runs hot.
 sudo scripts/bench_machine.sh on        # isolated CPU, 2.0 GHz, no turbo; "status" checks, "off" restores
 for c in gcc clang; do
     python3 benchmarks/run_layouts.py build/$c-release/bin/zecap_benchmarks \
-        '^(keep|read|layers|long|multi|maybe|maybe_fresh|list_read|list_keep|list_any)/' \
+        '^(keep|read|layers|long|multi|maybe|maybe_fresh|list_read|list_keep|list_any|field)/' \
         build/bench_results/$c.json --processes 5
 done
 sudo scripts/bench_machine.sh off
