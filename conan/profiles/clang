@@ -1,0 +1,18 @@
+# Clang version: keep in sync with CLANG_VERSION in the Dockerfile.
+# Clang uses GCC's libstdc++ here, the same standard library as the gcc profile.
+# lld: GNU ld cannot link Clang's LTO objects without the LLVM gold plugin.
+[settings]
+arch=x86_64
+build_type=Release
+compiler=clang
+compiler.cppstd=gnu20
+compiler.libcxx=libstdc++11
+compiler.version=21
+os=Linux
+
+[conf]
+tools.cmake.cmaketoolchain:user_presets=False
+tools.cmake.cmaketoolchain:generator=Ninja
+tools.build:compiler_executables={"c": "clang-21", "cpp": "clang++-21"}
+tools.build:exelinkflags=["-fuse-ld=lld"]
+tools.build:sharedlinkflags=["-fuse-ld=lld"]

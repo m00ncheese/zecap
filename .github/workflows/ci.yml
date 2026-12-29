@@ -1,0 +1,68 @@
+name: C++ CI Pipeline
+
+on: [push, pull_request]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      # One failing compiler must not cancel the others: the point is to see all of them.
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        build_type: [release, asan, tsan]
+
+    # TSan must disable ASLR on kernels with high ASLR entropy, through personality(), which
+    # Docker's default seccomp profile blocks: without this it fails at random. See scripts/build.sh.
+    env:
+      SECURITY_ARGS: ${{ matrix.build_type == 'tsan' && '--security-opt seccomp=unconfined' || '' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Local Docker Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile
+          target: build
+          tags: zecap-build:latest
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Conan binaries depend on the compiler, so the key includes the image and the profiles.
+      # Every step mounts the cache: conan_toolchain.cmake and the test binaries refer to packages there.
+      - name: Cache Conan packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.conan2/p
+          key: conan-${{ matrix.compiler }}-${{ matrix.build_type }}-${{ hashFiles('conanfile.txt', 'conan/profiles/*', 'Dockerfile') }}
+
+      - name: Conan Install
+        run: |
+          docker run --rm $SECURITY_ARGS \
+            -v ${{ github.workspace }}:/workspace \
+            -w /workspace \
+            -v ~/.conan2/p:/home/developer/.conan2/p \
+            zecap-build:latest ./scripts/build/run_conan.sh ${{ matrix.build_type }} ${{ matrix.compiler }}
+
+      - name: CMake Build
+        run: |
+          docker run --rm $SECURITY_ARGS \
+            -v ${{ github.workspace }}:/workspace \
+            -w /workspace \
+            -v ~/.conan2/p:/home/developer/.conan2/p \
+            zecap-build:latest ./scripts/build/run_cmake.sh ${{ matrix.build_type }} ${{ matrix.compiler }}
+
+      - name: Run Tests
+        run: |
+          docker run --rm $SECURITY_ARGS \
+            -v ${{ github.workspace }}:/workspace \
+            -w /workspace \
+            -v ~/.conan2/p:/home/developer/.conan2/p \
+            zecap-build:latest ./scripts/build/run_tests.sh ${{ matrix.build_type }} ${{ matrix.compiler }}

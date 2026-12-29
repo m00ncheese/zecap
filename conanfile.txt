@@ -1,0 +1,10 @@
+# Only for tests and benchmarks: never reach the library's consumers.
+# rapidjson: 1.1.0 (2016) does not compile with GCC 15, so a later snapshot is used.
+[test_requires]
+rapidjson/cci.20250205
+benchmark/1.8.3
+gtest/1.14.0
+
+[generators]
+CMakeDeps
+CMakeToolchain
